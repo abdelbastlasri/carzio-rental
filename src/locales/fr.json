@@ -298,10 +298,6 @@
     "trustLine": "Paiement ? la remise des cl?s ? 0 MAD de caution ? Annulation gratuite 24 h",
     "whatsappHelp": "Besoin d'aide ? ?crivez-nous avec vos dates.",
     "flightNote": "Utilis? pour suivre votre vol en cas de retard.",
-    "quoteEmailCta": "Recevoir ce devis par e-mail",
-    "quoteSending": "Envoi du devis…",
-    "quoteSent": "Devis envoyé — vérifiez votre boîte mail.",
-    "quoteEmailRequired": "Saisissez une adresse e-mail valide pour recevoir le devis.",
     "draftFound": "Vous avez commencé une demande. La reprendre ?",
     "draftResume": "Reprendre",
     "draftClear": "Effacer"

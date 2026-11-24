@@ -21,7 +21,7 @@ interface BookingModalProps {
 
 export default function BookingModal({ isOpen, onClose, preselectedCar, preselectedLocation, preselectedDropoffLocation, preselectedPickupDate, preselectedDropoffDate }: BookingModalProps) {
   const { t } = useTranslation();
-  const { formatPrice, currency } = useCurrency();
+  const { formatPrice } = useCurrency();
   const localDate = () => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -56,9 +56,6 @@ export default function BookingModal({ isOpen, onClose, preselectedCar, preselec
   const [dateError, setDateError] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [overridePrice, setOverridePrice] = useState<number | null>(null);
-  const [quoteSending, setQuoteSending] = useState(false);
-  const [quoteSent, setQuoteSent] = useState(false);
-  const [quoteError, setQuoteError] = useState('');
   const [draftAvailable, setDraftAvailable] = useState(false);
   const step2Tracked = useRef(false);
   const DRAFT_KEY = 'carzio_booking_draft';
@@ -98,9 +95,6 @@ export default function BookingModal({ isOpen, onClose, preselectedCar, preselec
       setConfirmationMethod('email');
       setOverridePrice(null);
       setDateError('');
-      setQuoteSent(false);
-      setQuoteError('');
-      setQuoteSending(false);
     }
   }, [isOpen, preselectedCar, preselectedLocation, preselectedDropoffLocation, preselectedPickupDate, preselectedDropoffDate, today]);
 
@@ -314,43 +308,6 @@ export default function BookingModal({ isOpen, onClose, preselectedCar, preselec
       setSubmitError(msg);
       setSubmitted(false);
       setSubmitting(false);
-    }
-  };
-
-  const sendQuote = async () => {
-    setQuoteError('');
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setQuoteError(t('bookingModal.quoteEmailRequired', 'Enter a valid email address to receive the quote.'));
-      return;
-    }
-    setQuoteSending(true);
-    try {
-      const response = await fetch('/api/quotes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: name || 'Guest',
-          email,
-          phone,
-          carName: car?.name || 'Car rental in Agadir',
-          pickupDate,
-          dropoffDate,
-          pickupTime,
-          dropoffTime,
-          pickupLocation: locations.find((location) => location.id === pickupLocation)?.name || pickupLocation,
-          dropoffLocation: locations.find((location) => location.id === dropoffLocation)?.name || dropoffLocation,
-          days,
-          totalPrice,
-          currency,
-        }),
-      });
-      const body = await response.json();
-      if (!response.ok || !body.ok) throw new Error(body.error || 'Quote could not be sent.');
-      setQuoteSent(true);
-    } catch (error) {
-      setQuoteError(error instanceof Error ? error.message : 'Quote could not be sent.');
-    } finally {
-      setQuoteSending(false);
     }
   };
 
@@ -774,19 +731,6 @@ export default function BookingModal({ isOpen, onClose, preselectedCar, preselec
                   {t('bookingModal.whatsappHelp', 'Need help? Message us with your dates.')}
                 </a>
               </div>
-              <button
-                type="button"
-                onClick={sendQuote}
-                disabled={quoteSending || quoteSent}
-                className="w-full rounded-lg border border-gold/40 bg-gold/10 px-4 py-2.5 text-sm font-semibold text-gold transition hover:bg-gold/20 disabled:opacity-60"
-              >
-                {quoteSent
-                  ? t('bookingModal.quoteSent', 'Quote sent — check your inbox.')
-                  : quoteSending
-                    ? t('bookingModal.quoteSending', 'Sending your quote…')
-                    : t('bookingModal.quoteEmailCta', 'Email me this quote')}
-              </button>
-              {quoteError && <p className="text-center text-xs text-red-400">{quoteError}</p>}
               <label className="flex items-start gap-2 cursor-pointer">
                 <input
                   type="checkbox"
