@@ -18,7 +18,7 @@ const fleetLd = {
     item: {
       '@type': 'Product',
       name: car.name,
-      image: `https://www.carzio.ma${car.image}`,
+      image: car.image.startsWith('http') ? car.image : `https://www.carzio.ma${car.image}`,
       description: car.description,
       brand: { '@type': 'Brand', name: 'Carzio' },
       category: car.type,

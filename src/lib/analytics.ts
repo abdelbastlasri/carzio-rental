@@ -33,7 +33,7 @@ export interface Attribution {
   utm_content?: string;
   utm_term?: string;
   landing_page?: string;
-  captured_at?: string;
+  attribution_captured_at?: string;
 }
 
 const ATTRIBUTION_PARAMS: (keyof Attribution)[] = [
@@ -145,7 +145,7 @@ export function captureAttribution(): Attribution | null {
     const attribution: Attribution = {
       ...fromUrl,
       landing_page: fromUrl.landing_page || window.location.pathname,
-      captured_at: new Date().toISOString(),
+      attribution_captured_at: new Date().toISOString(),
     };
     window.localStorage.setItem(ATTRIBUTION_KEY, JSON.stringify(attribution));
     return attribution;
@@ -158,7 +158,18 @@ export function getAttribution(): Attribution | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(ATTRIBUTION_KEY);
-    return raw ? (JSON.parse(raw) as Attribution) : null;
+    if (!raw) return null;
+
+    const parsed = JSON.parse(raw) as Attribution & { captured_at?: string };
+    // Migration: older visits stored the timestamp as `captured_at`, which the
+    // bookings table does not have. Rename it once so returning visitors do not
+    // keep sending an unknown column to Supabase.
+    if (parsed.captured_at && !parsed.attribution_captured_at) {
+      parsed.attribution_captured_at = parsed.captured_at;
+      delete parsed.captured_at;
+      window.localStorage.setItem(ATTRIBUTION_KEY, JSON.stringify(parsed));
+    }
+    return parsed;
   } catch {
     return null;
   }

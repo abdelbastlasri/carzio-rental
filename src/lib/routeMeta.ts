@@ -131,7 +131,7 @@ function fleetLd(lang: Lang): Record<string, unknown> {
       item: {
         '@type': 'Product',
         name: car.name,
-        image: absolute(car.image),
+        image: car.image.startsWith('http') ? car.image : absolute(car.image),
         description: car.description,
         brand: { '@type': 'Brand', name: 'Carzio' },
         category: car.type,
@@ -711,7 +711,16 @@ function makeLegacyRoutes(): RouteMeta[] {
 }
 
 function makeAdminRoutes(): RouteMeta[] {
-  return ['/dashboard', '/bookings', '/contacts', '/pricing', '/login'].map((path) => ({
+  return [
+    '/dashboard',
+    '/bookings',
+    '/contacts',
+    '/pricing',
+    '/content/cars',
+    '/content/news',
+    '/content/blog',
+    '/login',
+  ].map((path) => ({
     path,
     lang: 'en',
     title: 'Carzio Admin',

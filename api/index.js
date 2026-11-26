@@ -28,6 +28,12 @@ const SMTP_PORT = parseInt(process.env.SMTP_PORT || '587');
 // itself is correct. Stripping whitespace/quotes fixes that exact case.
 const rawPass = process.env.SMTP_PASS || '';
 const cleanValue = (v) => String(v || '').trim().replace(/^["']|["']$/g, '');
+// Server-only credentials for the content admin (cars, news, blog, uploads)
+// and the build-time content sync. Never exposed to the browser. When absent,
+// content endpoints return a clear 503 and the site keeps the last build.
+const supabaseServiceKey = cleanValue(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
+const VERCEL_DEPLOY_HOOK_URL = cleanValue(process.env.VERCEL_DEPLOY_HOOK_URL || '');
+const CONTENT_BUCKET = cleanValue(process.env.SUPABASE_CONTENT_BUCKET || 'carzio-media');
 // Fallback login account removed from source. When SMTP_USER is unset, Gmail
 // stays disabled and Resend is used instead — fail loudly and never ship a
 // personal address in the public repo.
@@ -143,7 +149,14 @@ async function resendSend({ to, subject, html, text }) {
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${dbResend.key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: resendFrom(), to: [to], subject, html, text }),
+    body: JSON.stringify({
+      from: resendFrom(),
+      to: [to],
+      subject,
+      html,
+      text,
+      reply_to: ADMIN_NOTIFY_EMAIL,
+    }),
   });
   const raw = await res.text();
   let parsed = {};
@@ -179,6 +192,15 @@ async function verifyResend(force = false) {
 let supabase;
 if (supabaseUrl && supabaseKey) {
   supabase = createClient(supabaseUrl, supabaseKey);
+}
+
+// Separate client for admin content writes. RLS is enabled on the content
+// tables, so only the service role can write; the public anon key never can.
+let supabaseAdmin = null;
+if (supabaseUrl && supabaseServiceKey) {
+  supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
 }
 
 let transporter = null;
@@ -244,7 +266,9 @@ async function verifySmtp(force = false) {
 }
 
 app.use(cors());
-app.use(express.json());
+// Admin image uploads are sent as compressed base64 WebP (normally < 1 MB).
+// Vercel caps request bodies at 4.5 MB, so 5 MB is a safe ceiling.
+app.use(express.json({ limit: '5mb' }));
 
 function toSnake(obj) {
   const out = {};
@@ -329,13 +353,13 @@ async function sendEmail({ to, subject, html, text }) {
       await t.sendMail({
         from: activeSmtpFrom(),
         to,
+        replyTo: ADMIN_NOTIFY_EMAIL,
         subject,
         text: plainText,
         html,
-        headers: {
-          'Precedence': 'bulk',
-          'List-Unsubscribe': '<mailto:contact@carzio.ma?subject=unsubscribe>',
-        },
+        // Transactional mail must not advertise itself as bulk: Gmail treats
+        // Precedence: bulk / List-Unsubscribe as marketing signals and often
+        // moves booking confirmations to Spam or Promotions.
       });
       console.log(`Email sent to ${to}: ${subject} via Gmail`);
       return { ok: true, provider: 'gmail' };
@@ -604,6 +628,9 @@ app.get('/api/status', async (req, res) => {
   res.json({
     supabaseConfigured: !!supabase,
     adminConfigured: !!ADMIN_PASSWORD,
+    contentAdminConfigured: !!supabaseAdmin,
+    deployHookConfigured: !!VERCEL_DEPLOY_HOOK_URL,
+    contentBucket: CONTENT_BUCKET,
     smtpConfigured: !!(activeSmtpUser() && activeSmtpPass()),
     smtpVerified: smtpStatus.verified,
     smtpError: smtpStatus.lastError,
@@ -633,7 +660,7 @@ app.get('/api/status', async (req, res) => {
 // every customer's personal data (name, email, phone, age, flight number) to
 // anyone on the internet. The admin panel uses /api/admin/bookings (requireAuth).
 
-app.post('/api/bookings', rateLimit(5, 10 * 60 * 1000), async (req, res) => {
+app.post('/api/bookings', rateLimit(15, 10 * 60 * 1000), async (req, res) => {
   try {
     if (!supabase) return res.status(500).json({ error: 'Database not configured' });
     const { customerName, customerEmail, customerPhone, pickupDate, dropoffDate } = req.body;
@@ -641,6 +668,13 @@ app.post('/api/bookings', rateLimit(5, 10 * 60 * 1000), async (req, res) => {
       return res.status(400).json({ error: 'Missing required fields: name, email, phone, pickup date, dropoff date' });
     }
     const booking = { ...toSnake(req.body), status: 'pending', submitted_at: new Date().toISOString() };
+    // Compatibility: visitors with an old cached attribution object may still
+    // send `captured_at`. Normalise it to the real column name instead of
+    // failing the whole booking.
+    if (booking.captured_at && !booking.attribution_captured_at) {
+      booking.attribution_captured_at = booking.captured_at;
+    }
+    delete booking.captured_at;
     const newBooking = { id: `BK-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ...booking };
     // Never lose a booking: if the DB is missing any of the newer columns, drop
     // exactly that column and retry (bounded). Columns we own are all optional
@@ -649,7 +683,8 @@ app.post('/api/bookings', rateLimit(5, 10 * 60 * 1000), async (req, res) => {
       'insurance_type', 'insurance_price', 'insurance_franchise', 'insurance_band',
       'full_insurance', 'full_insurance_price', 'flight_number', 'extras', 'special_requests', 'days',
       'gclid', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
-      'landing_page', 'attribution_captured_at',
+      'landing_page', 'attribution_captured_at', 'captured_at', 'transport_fee',
+      'payment_method', 'confirmation_method', 'no_deposit_agreed', 'customer_age',
     ]);
     let insertResult;
     if (supabase.from) {
@@ -692,7 +727,7 @@ app.post('/api/bookings', rateLimit(5, 10 * 60 * 1000), async (req, res) => {
       if (saved.customer_email) {
         customerNotify = await sendEmail({
           to: saved.customer_email,
-          subject: `Your reservation (${saved.id})`,
+          subject: `Carzio — booking request ${saved.id} received`,
           html: bookingEmailTemplate({ ...templateInput, status: 'pending' }),
         });
       } else {
@@ -700,7 +735,7 @@ app.post('/api/bookings', rateLimit(5, 10 * 60 * 1000), async (req, res) => {
       }
       adminNotify = await sendEmail({
         to: ADMIN_NOTIFY_EMAIL,
-        subject: `New reservation from ${saved.customer_name}`,
+        subject: `New booking request — ${saved.customer_name} (${saved.id})`,
         html: adminPendingEmailTemplate(templateInput),
       });
     } catch (notifyErr) {
@@ -993,6 +1028,504 @@ app.put('/api/admin/car-prices/:carId', requireAuth, async (req, res) => {
     if (error) throw error;
     res.json(data?.[0] || { success: true });
   } catch (err) { console.error(err); res.status(500).json({ error: err.message }); }
+});
+
+// ===== ADMIN CONTENT (CARS / NEWS / BLOG) =====
+
+const CONTENT_LANGS = new Set(['fr', 'en', 'de', 'es', 'pl', 'nl']);
+const CONTENT_KINDS = new Set(['blog', 'news']);
+const CONTENT_FOLDERS = new Set(['cars', 'news', 'blog', 'misc']);
+
+function contentReady(res) {
+  if (supabaseAdmin) return true;
+  res.status(503).json({
+    error: 'Content admin is not configured. Add SUPABASE_SERVICE_ROLE_KEY in Vercel and redeploy.',
+  });
+  return false;
+}
+
+function adminSlug(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 120);
+}
+
+function adminString(value, fallback = '') {
+  return value === undefined || value === null ? fallback : String(value).trim();
+}
+
+function adminNumber(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function adminBool(value, fallback = false) {
+  if (value === undefined || value === null) return fallback;
+  return value === true || value === 'true' || value === 'on' || value === 1;
+}
+
+function parseStaticSourceId(sourceId) {
+  const raw = adminString(sourceId);
+  const match = /^static:(blog|news):([a-z]{2}):(.+)$/.exec(raw);
+  if (!match) return null;
+  return { kind: match[1], lang: match[2], slug: match[3] };
+}
+
+function carPayload(body) {
+  const name = adminString(body.name);
+  return {
+    name,
+    type: adminString(body.type, 'Economy') || 'Economy',
+    price_per_day: Math.max(0, adminNumber(body.pricePerDay ?? body.price_per_day, 0)),
+    image: adminString(body.image) || null,
+    seats: Math.max(1, Math.round(adminNumber(body.seats, 5))),
+    doors: Math.max(1, Math.round(adminNumber(body.doors, 5))),
+    suitcases: Math.max(0, Math.round(adminNumber(body.suitcases ?? body.bags, 3))),
+    transmission: body.transmission === 'Automatic' ? 'Automatic' : 'Manual',
+    ac: adminBool(body.ac, true),
+    gps: adminBool(body.gps, false),
+    touchscreen: adminBool(body.touchscreen, false),
+    insurance_band: body.insuranceBand === 'high' || body.insurance_band === 'high' ? 'high' : 'low',
+    km: adminString(body.km, 'Unlimited') || 'Unlimited',
+    model: adminString(body.model),
+    description: adminString(body.description),
+    extras: Array.isArray(body.extras) ? body.extras : [],
+    visible: adminBool(body.visible, true),
+    show_on_home: adminBool(body.showOnHome ?? body.show_on_home, false),
+    deleted: adminBool(body.deleted, false),
+    sort_order: Math.round(adminNumber(body.sortOrder ?? body.sort_order, 0)),
+  };
+}
+
+async function syncCarPrice(carId, price) {
+  // Content writes require the service-role client, but keeping the anon
+  // fallback means a price edit still reaches `car_prices` in deployments
+  // where only the public key is available.
+  const client = supabaseAdmin || supabase;
+  if (!client) return;
+  try {
+    await client.from('car_prices').upsert(
+      { car_id: carId, price_per_day: price, updated_at: new Date().toISOString() },
+      { onConflict: 'car_id' },
+    );
+  } catch (err) {
+    console.warn('[content] could not sync car price:', err.message);
+  }
+}
+
+async function triggerDeploy() {
+  if (!VERCEL_DEPLOY_HOOK_URL) {
+    return { ok: false, configured: false, error: 'VERCEL_DEPLOY_HOOK_URL is not configured' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(VERCEL_DEPLOY_HOOK_URL, { method: 'POST', signal: controller.signal });
+    return { ok: response.ok, configured: true, status: response.status };
+  } catch (err) {
+    return { ok: false, configured: true, error: err.name === 'AbortError' ? 'Deploy hook timed out' : err.message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.get('/api/admin/cars', requireAuth, async (req, res) => {
+  try {
+    if (!contentReady(res)) return;
+    const { data, error } = await supabaseAdmin
+      .from('cars')
+      .select('*')
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    res.json(data || []);
+  } catch (err) {
+    console.error('[content] cars list:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/cars', requireAuth, async (req, res) => {
+  try {
+    if (!contentReady(res)) return;
+    const payload = carPayload(req.body || {});
+    if (!payload.name) return res.status(400).json({ error: 'Car name is required' });
+    const id = adminSlug(req.body?.id || payload.name);
+    if (!id) return res.status(400).json({ error: 'A valid car id is required' });
+    const { data, error } = await supabaseAdmin
+      .from('cars')
+      .insert({ id, ...payload, created_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .select()
+      .single();
+    if (error) throw error;
+    await syncCarPrice(id, payload.price_per_day);
+    const publishing = await triggerDeploy();
+    res.status(201).json({ ...data, publishing });
+  } catch (err) {
+    console.error('[content] create car:', err);
+    const status = /duplicate key/i.test(err.message || '') ? 409 : 500;
+    res.status(status).json({ error: status === 409 ? 'A car with this id already exists' : err.message });
+  }
+});
+
+app.put('/api/admin/cars/:id', requireAuth, async (req, res) => {
+  try {
+    if (!contentReady(res)) return;
+    const payload = carPayload(req.body || {});
+    if (!payload.name) return res.status(400).json({ error: 'Car name is required' });
+    const { data, error } = await supabaseAdmin
+      .from('cars')
+      .upsert(
+        { id: req.params.id, ...payload, updated_at: new Date().toISOString() },
+        { onConflict: 'id' },
+      )
+      .select()
+      .single();
+    if (error) throw error;
+    await syncCarPrice(req.params.id, payload.price_per_day);
+    const publishing = await triggerDeploy();
+    res.json({ ...data, publishing });
+  } catch (err) {
+    console.error('[content] update car:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/admin/cars/:id', requireAuth, async (req, res) => {
+  try {
+    if (!contentReady(res)) return;
+    // Soft delete: the row stays available to the Trash/Restore view. A car
+    // that only exists in the static seed has no row yet, so create a small
+    // tombstone for it (the build script removes it from the generated fleet).
+    let result = await supabaseAdmin
+      .from('cars')
+      .update({ deleted: true, visible: false, updated_at: new Date().toISOString() })
+      .eq('id', req.params.id)
+      .select()
+      .maybeSingle();
+    if (!result.error && !result.data) {
+      // Store a full snapshot so Restore can bring the car back exactly as it
+      // was. A sparse tombstone would overwrite the static values with DB
+      // defaults on restore.
+      const payload = carPayload(req.body || {});
+      payload.name = adminString(req.body?.name) || req.params.id;
+      payload.deleted = true;
+      payload.visible = false;
+      result = await supabaseAdmin
+        .from('cars')
+        .upsert(
+          { id: req.params.id, ...payload, updated_at: new Date().toISOString() },
+          { onConflict: 'id' },
+        )
+        .select()
+        .single();
+    }
+    if (result.error) throw result.error;
+    if (!result.data) return res.status(404).json({ error: 'Car not found. Reload the page and try again.' });
+    const publishing = await triggerDeploy();
+    res.json({ ...result.data, publishing });
+  } catch (err) {
+    console.error('[content] delete car:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/admin/posts', requireAuth, async (req, res) => {
+  try {
+    if (!contentReady(res)) return;
+    let query = supabaseAdmin.from('content_posts').select('*');
+    const kind = adminString(req.query.kind);
+    if (kind && CONTENT_KINDS.has(kind)) query = query.eq('kind', kind);
+    const { data, error } = await query.order('updated_at', { ascending: false });
+    if (error) throw error;
+    res.json(data || []);
+  } catch (err) {
+    console.error('[content] posts list:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+function postPayload(body) {
+  const kind = adminString(body.kind);
+  const lang = adminString(body.lang);
+  if (!CONTENT_KINDS.has(kind)) throw new Error('Invalid content type');
+  if (!CONTENT_LANGS.has(lang)) throw new Error('Invalid language');
+  const title = adminString(body.title);
+  const slug = adminSlug(body.slug || title);
+  if (!title) throw new Error('Title is required');
+  if (!slug) throw new Error('A valid slug is required');
+  const bodyMarkdown = adminString(body.body);
+  const words = bodyMarkdown ? bodyMarkdown.split(/\s+/).filter(Boolean).length : 0;
+  const reading = Math.max(1, Math.min(60, Math.round(adminNumber(body.readingTime ?? body.reading_time, Math.ceil(words / 200) || 5))));
+  const sourceId = adminString(body.sourceId ?? body.source_id) || null;
+  const staticSource = parseStaticSourceId(sourceId);
+  return {
+    source_id: sourceId,
+    original_slug: adminString(body.originalSlug ?? body.original_slug) || staticSource?.slug || slug,
+    kind,
+    lang,
+    slug,
+    category: adminString(body.category),
+    title,
+    description: adminString(body.description),
+    post_date: adminString(body.date ?? body.post_date) || new Date().toISOString().slice(0, 10),
+    updated_date: adminString(body.updated ?? body.updated_date) || null,
+    image: adminString(body.image) || null,
+    image_alt: adminString(body.imageAlt ?? body.image_alt),
+    reading_time: reading,
+    featured: adminBool(body.featured, false),
+    published: adminBool(body.published, true),
+    deleted: adminBool(body.deleted, false),
+    body: bodyMarkdown,
+  };
+}
+
+app.post('/api/admin/posts', requireAuth, async (req, res) => {
+  try {
+    if (!contentReady(res)) return;
+    const payload = postPayload(req.body || {});
+    const id = adminString(req.body?.id);
+
+    // Two rows with the same kind/lang/slug would generate the same Markdown
+    // file and one would silently overwrite the other. Reject the collision
+    // explicitly instead.
+    const { data: sameSlug, error: clashError } = await supabaseAdmin
+      .from('content_posts')
+      .select('id, source_id')
+      .eq('kind', payload.kind)
+      .eq('lang', payload.lang)
+      .eq('slug', payload.slug);
+    if (clashError) throw clashError;
+    const clash = (sameSlug || []).find((row) => {
+      if (id && row.id === id) return false;
+      if (payload.source_id && row.source_id === payload.source_id) return false;
+      return true;
+    });
+    if (clash) {
+      return res.status(409).json({
+        error: `An article with the slug "${payload.slug}" already exists in ${payload.lang}. Choose another slug or edit that article.`,
+      });
+    }
+
+    let result;
+    if (id) {
+      result = await supabaseAdmin
+        .from('content_posts')
+        .update({ ...payload, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .maybeSingle();
+    } else if (payload.source_id) {
+      result = await supabaseAdmin
+        .from('content_posts')
+        .upsert(
+          { ...payload, updated_at: new Date().toISOString() },
+          { onConflict: 'source_id' },
+        )
+        .select()
+        .maybeSingle();
+    } else {
+      result = await supabaseAdmin
+        .from('content_posts')
+        .insert({ ...payload, updated_at: new Date().toISOString() })
+        .select()
+        .single();
+    }
+    if (result.error) throw result.error;
+    if (!result.data) return res.status(404).json({ error: 'Article not found. Reload the page and try again.' });
+    const publishing = await triggerDeploy();
+    res.json({ ...result.data, publishing });
+  } catch (err) {
+    console.error('[content] save post:', err);
+    const status = /already exists/i.test(err.message || '') ? 409 : 500;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/posts/delete', requireAuth, async (req, res) => {
+  try {
+    if (!contentReady(res)) return;
+    const id = adminString(req.body?.id);
+    const sourceId = adminString(req.body?.sourceId ?? req.body?.source_id);
+    let result;
+    if (id) {
+      // Keep `published` as it was: restoring from Trash must return the
+      // article to its previous draft/published state, not silently publish it.
+      result = await supabaseAdmin
+        .from('content_posts')
+        .update({ deleted: true, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .maybeSingle();
+    } else if (sourceId) {
+      const source = parseStaticSourceId(sourceId);
+      if (!source) return res.status(400).json({ error: 'Invalid source id' });
+      // Store a full snapshot, not an empty tombstone. If the owner restores
+      // the article later, the edited title, body and image come back exactly
+      // as they were. `deleted: true` is still what hides it at build time.
+      const payload = postPayload({
+        ...req.body,
+        sourceId,
+        kind: source.kind,
+        lang: source.lang,
+        slug: adminString(req.body?.slug) || source.slug,
+        title: adminString(req.body?.title) || source.slug,
+        body: adminString(req.body?.body) || ' ',
+      });
+      payload.original_slug = source.slug;
+      payload.deleted = true;
+      result = await supabaseAdmin
+        .from('content_posts')
+        .upsert(
+          { ...payload, updated_at: new Date().toISOString() },
+          { onConflict: 'source_id' },
+        )
+        .select()
+        .maybeSingle();
+    } else {
+      return res.status(400).json({ error: 'Missing article id' });
+    }
+    if (result.error) throw result.error;
+    if (!result.data) return res.status(404).json({ error: 'Article not found' });
+    const publishing = await triggerDeploy();
+    res.json({ ...result.data, publishing });
+  } catch (err) {
+    console.error('[content] delete post:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/posts/restore', requireAuth, async (req, res) => {
+  try {
+    if (!contentReady(res)) return;
+    const id = adminString(req.body?.id);
+    const sourceId = adminString(req.body?.sourceId ?? req.body?.source_id);
+    let result;
+    if (id) {
+      result = await supabaseAdmin
+        .from('content_posts')
+        .update({ deleted: false, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .maybeSingle();
+    } else if (sourceId) {
+      // Restore the stored snapshot (which may contain owner edits). If no
+      // override exists, the static Markdown is already visible, so this is a
+      // harmless no-op.
+      result = await supabaseAdmin
+        .from('content_posts')
+        .update({ deleted: false, updated_at: new Date().toISOString() })
+        .eq('source_id', sourceId)
+        .select()
+        .maybeSingle();
+      if (!result.error && !result.data) {
+        result = { data: { source_id: sourceId, deleted: false }, error: null };
+      }
+    } else {
+      return res.status(400).json({ error: 'Missing article id' });
+    }
+    if (result.error) throw result.error;
+    const publishing = await triggerDeploy();
+    res.json({ ...(result.data || {}), deleted: false, publishing });
+  } catch (err) {
+    console.error('[content] restore post:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Discard an override and fall back to the original Markdown in the repository.
+// Deliberately separate from Restore so Trash never loses owner edits.
+app.post('/api/admin/posts/reset', requireAuth, async (req, res) => {
+  try {
+    if (!contentReady(res)) return;
+    const sourceId = adminString(req.body?.sourceId ?? req.body?.source_id);
+    if (!parseStaticSourceId(sourceId)) {
+      return res.status(400).json({ error: 'Only a static article can be reset' });
+    }
+    const { error } = await supabaseAdmin
+      .from('content_posts')
+      .delete()
+      .eq('source_id', sourceId);
+    if (error) throw error;
+    const publishing = await triggerDeploy();
+    res.json({ ok: true, sourceId, publishing });
+  } catch (err) {
+    console.error('[content] reset post:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/publish', requireAuth, async (req, res) => {
+  try {
+    const publishing = await triggerDeploy();
+    if (!publishing.configured) {
+      return res.status(503).json({ error: 'VERCEL_DEPLOY_HOOK_URL is not configured in Vercel.' });
+    }
+    if (!publishing.ok) {
+      return res.status(502).json({ error: publishing.error || `Deploy hook returned HTTP ${publishing.status}` });
+    }
+    res.json({ ok: true, publishing });
+  } catch (err) {
+    console.error('[content] publish:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/upload', requireAuth, async (req, res) => {
+  try {
+    if (!contentReady(res)) return;
+    const { dataBase64, contentType, filename, folder } = req.body || {};
+    const base64 = String(dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
+    if (!base64) return res.status(400).json({ error: 'No image data received' });
+    const buffer = Buffer.from(base64, 'base64');
+    if (!buffer.length) return res.status(400).json({ error: 'The image is empty' });
+    if (buffer.length > 3 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Image is too large. Use a file under 3 MB.' });
+    }
+    const mime = ['image/jpeg', 'image/png', 'image/webp'].includes(String(contentType))
+      ? String(contentType)
+      : 'image/webp';
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/jpeg' ? 'jpg' : 'webp';
+    const safeFolder = CONTENT_FOLDERS.has(String(folder)) ? String(folder) : 'misc';
+    const base = adminSlug(String(filename || '').replace(/\.[^.]+$/, '')) || 'image';
+
+    // The bucket is created automatically on first upload. An existing bucket
+    // may have been created as private, which would make every uploaded image
+    // return a broken URL on the public site, so repair that here.
+    const bucketOptions = { public: true, fileSizeLimit: 3 * 1024 * 1024 };
+    const { data: buckets, error: bucketError } = await supabaseAdmin.storage.listBuckets();
+    if (bucketError) throw bucketError;
+    const existingBucket = (buckets || []).find((bucket) => bucket.name === CONTENT_BUCKET);
+    if (!existingBucket) {
+      const { error: createError } = await supabaseAdmin.storage.createBucket(
+        CONTENT_BUCKET,
+        bucketOptions,
+      );
+      if (createError) throw createError;
+    } else if (existingBucket.public === false) {
+      const { error: updateError } = await supabaseAdmin.storage.updateBucket(
+        CONTENT_BUCKET,
+        bucketOptions,
+      );
+      if (updateError) throw updateError;
+    }
+
+    const objectPath = `${safeFolder}/${Date.now()}-${base}.${ext}`;
+    const { error: uploadError } = await supabaseAdmin.storage
+      .from(CONTENT_BUCKET)
+      .upload(objectPath, buffer, { contentType: mime, upsert: false, cacheControl: '31536000' });
+    if (uploadError) throw uploadError;
+    const { data: publicUrl } = supabaseAdmin.storage.from(CONTENT_BUCKET).getPublicUrl(objectPath);
+    if (!publicUrl?.publicUrl) throw new Error('Could not create the public image URL');
+    res.json({ ok: true, url: publicUrl.publicUrl, path: objectPath });
+  } catch (err) {
+    console.error('[content] upload:', err);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ===== ADMIN SMTP SETTINGS =====

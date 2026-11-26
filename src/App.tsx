@@ -38,7 +38,22 @@ function App() {
   const location = useLocation();
   const urlLang = detectLangFromPath(location.pathname);
   const basePath = stripLangPrefix(location.pathname);
-  const isAdmin = window.location.hostname === 'admin.carzio.ma';
+  // Production uses the admin subdomain. Local development can use the same
+  // subdomain, or open /login?admin=1 once; the choice is kept for the tab so
+  // navigating to /dashboard does not drop back to the public site.
+  const isAdmin = (() => {
+    if (window.location.hostname === 'admin.carzio.ma') return true;
+    if (!import.meta.env.DEV) return false;
+    if (window.location.hostname.startsWith('admin.')) return true;
+    try {
+      if (new URLSearchParams(window.location.search).get('admin') === '1') {
+        sessionStorage.setItem('dev_admin', '1');
+      }
+      return sessionStorage.getItem('dev_admin') === '1';
+    } catch {
+      return false;
+    }
+  })();
 
   useEffect(() => {
     if (isAdmin) {

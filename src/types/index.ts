@@ -16,6 +16,10 @@ export interface Car {
   model: string;
   description: string;
   extras: Extra[];
+  /** Public visibility in the admin; hidden cars stay in the database. */
+  visible?: boolean;
+  /** Show this car in the homepage featured grid. */
+  showOnHome?: boolean;
 }
 
 export interface Extra {

@@ -70,7 +70,7 @@ export default function AdminDashboard() {
         </div>
       </div>
 
-      <div className="grid md:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
         <Link to="/bookings" className={`${cardClass} hover:border-gold/30 transition flex items-center justify-between`}>
           <div>
             <p className="text-white font-heading font-semibold">Manage Bookings</p>
@@ -98,6 +98,33 @@ export default function AdminDashboard() {
           </div>
           <svg className="w-6 h-6 text-gold" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+        </Link>
+        <Link to="/content/cars" className={`${cardClass} hover:border-gold/30 transition flex items-center justify-between`}>
+          <div>
+            <p className="text-white font-heading font-semibold">Cars</p>
+            <p className="text-gray-400 text-xs mt-1">Add, edit, hide or remove vehicles</p>
+          </div>
+          <svg className="w-6 h-6 text-gold" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0h8.25m-8.25 0H3.75m13.5 0a1.5 1.5 0 01-3 0m3 0h2.25M3.75 18.75h-.375a1.125 1.125 0 01-1.125-1.125v-3.375c0-.621.504-1.125 1.125-1.125h.375m14.25 5.625h.375a1.125 1.125 0 001.125-1.125v-3.375c0-.621-.504-1.125-1.125-1.125h-.375m-14.25 0l1.5-4.5a2.25 2.25 0 012.13-1.5h7.74a2.25 2.25 0 012.13 1.5l1.5 4.5m-14.25 0h14.25" />
+          </svg>
+        </Link>
+        <Link to="/content/news" className={`${cardClass} hover:border-gold/30 transition flex items-center justify-between`}>
+          <div>
+            <p className="text-white font-heading font-semibold">News</p>
+            <p className="text-gray-400 text-xs mt-1">Manage news articles in six languages</p>
+          </div>
+          <svg className="w-6 h-6 text-gold" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 7.5h1.5m-1.5 3h1.5m-7.5 3h7.5m-7.5 3h7.5m3-9h3.375c.621 0 1.125.504 1.125 1.125V18a2.25 2.25 0 01-2.25 2.25M16.5 7.5V18a2.25 2.25 0 002.25 2.25M16.5 7.5V4.875c0-.621-.504-1.125-1.125-1.125H4.125C3.504 3.75 3 4.254 3 4.875V18a2.25 2.25 0 002.25 2.25h13.5M6 7.5h3v3H6v-3z" />
+          </svg>
+        </Link>
+        <Link to="/content/blog" className={`${cardClass} hover:border-gold/30 transition flex items-center justify-between`}>
+          <div>
+            <p className="text-white font-heading font-semibold">Blog</p>
+            <p className="text-gray-400 text-xs mt-1">Write, translate and publish blog guides</p>
+          </div>
+          <svg className="w-6 h-6 text-gold" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" />
           </svg>
         </Link>
         <Link to="/login" className={`${cardClass} hover:border-gold/30 transition flex items-center justify-between`} onClick={(e) => { e.preventDefault(); localStorage.removeItem('admin_token'); window.location.href = '/login'; }}>

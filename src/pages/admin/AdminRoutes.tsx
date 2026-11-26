@@ -6,6 +6,8 @@ import AdminDashboard from './AdminDashboard';
 import AdminBookings from './AdminBookings';
 import AdminContacts from './AdminContacts';
 import AdminPricing from './AdminPricing';
+import AdminCars from './AdminCars';
+import AdminContent from './AdminContent';
 
 export default function AdminRoutes() {
   const [isLoggedIn, setIsLoggedIn] = useState(!!localStorage.getItem('admin_token'));
@@ -32,6 +34,9 @@ export default function AdminRoutes() {
         <Route path="/bookings" element={<AdminBookings />} />
         <Route path="/contacts" element={<AdminContacts />} />
         <Route path="/pricing" element={<AdminPricing />} />
+        <Route path="/content/cars" element={<AdminCars />} />
+        <Route path="/content/news" element={<AdminContent kind="news" />} />
+        <Route path="/content/blog" element={<AdminContent kind="blog" />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
     </AdminLayout>

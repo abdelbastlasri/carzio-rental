@@ -2,7 +2,17 @@ import type { BlogLang, BlogPost } from './types';
 import { blogPostMedia } from '../media';
 
 const files = import.meta.glob(
-  ['./fr/*.md', './en/*.md', './de/*.md', './es/*.md', './pl/*.md', './nl/*.md'],
+  [
+    './fr/*.md',
+    './en/*.md',
+    './de/*.md',
+    './es/*.md',
+    './pl/*.md',
+    './nl/*.md',
+    // Written by scripts/sync-content.mjs at build time from Supabase. The
+    // folder is optional: a fresh clone without admin content has no files.
+    './_generated/*/*.md',
+  ],
   {
     query: '?raw',
     import: 'default',
@@ -37,7 +47,7 @@ function parseFrontmatter(raw: string): { data: Record<string, string>; body: st
 
 function toPost(path: string, raw: string): BlogPost {
   const { data, body } = parseFrontmatter(raw);
-  const pathLang = (path.match(/\.\/([a-z]{2})\//)?.[1] || 'fr') as BlogLang;
+  const pathLang = (path.match(/\/([a-z]{2})\//)?.[1] || 'fr') as BlogLang;
   const lang = (data.lang as BlogLang) || pathLang;
   // Photography lives in one place (src/content/media.ts). The frontmatter is
   // kept as a fallback so an unpublished draft never loses its image.
@@ -51,8 +61,13 @@ function toPost(path: string, raw: string): BlogPost {
     description: data.description,
     date: data.date,
     updated: data.updated || undefined,
-    image: media ? `/images/journal/${media.file}` : data.image,
-    imageAlt: media ? (media.alt as Record<string, string>)[lang] || media.alt.en : data.imageAlt,
+    // An admin override stores the chosen image in the frontmatter, so it must
+    // win over the editorial default. Static posts have no image field and keep
+    // using the centrally curated photograph.
+    image: data.image || (media ? `/images/journal/${media.file}` : ''),
+    imageAlt:
+      data.imageAlt ||
+      (media ? (media.alt as Record<string, string>)[lang] || media.alt.en : ''),
     readingTime: Number(data.readingTime) || 6,
     featured: data.featured === 'true',
     published: data.published === 'true',
@@ -60,8 +75,26 @@ function toPost(path: string, raw: string): BlogPost {
   };
 }
 
-export const allPosts: BlogPost[] = Object.entries(files)
+// Repository-only articles, before Supabase overrides. The admin lists these
+// so the owner can edit an original even though it has no database row yet.
+export const staticBlogPosts: BlogPost[] = Object.entries(files)
+  .filter(([path]) => !path.includes('/_generated/'))
   .map(([path, raw]) => toPost(path, raw))
+  .filter((post) => Boolean(post.slug && post.title));
+
+// Generated admin content wins over the static Markdown for the same
+// language + slug. A generated unpublished entry is a tombstone and hides the
+// static original instead of merging with it.
+const postMap = new Map<string, BlogPost>();
+for (const [path, raw] of Object.entries(files)) {
+  const post = toPost(path, raw);
+  const key = `${post.lang}:${post.slug}`;
+  if (!postMap.has(key) || path.includes('/_generated/')) {
+    postMap.set(key, post);
+  }
+}
+
+export const allPosts: BlogPost[] = [...postMap.values()]
   .filter((post) => Boolean(post.slug && post.title && post.body));
 
 export function getPosts(lang: BlogLang): BlogPost[] {

@@ -11,17 +11,11 @@ interface FleetProps {
 export default function Fleet({ onBook, featured }: FleetProps) {
   const { t } = useTranslation();
   const priceOverrides = useCarPrices();
-  // Homepage features six Dacia models; the Cars page shows the full rental fleet.
-  const featuredIds = [
-    'dacia-sandero-stepway',
-    'dacia-sandero-streetway',
-    'dacia-logan',
-    'dacia-duster-bva',
-    'dacia-duster-manual',
-    'dacia-jogger',
-  ];
+  // The admin controls "Show on homepage" per car. If every featured car is
+  // hidden, fall back to the first six visible cars instead of an empty grid.
+  const homeCars = fleet.filter((car) => car.showOnHome);
   const cars = featured
-    ? fleet.filter((car) => featuredIds.includes(car.id))
+    ? (homeCars.length > 0 ? homeCars : fleet.slice(0, 6))
     : fleet;
 
   return (

@@ -13,6 +13,10 @@ dist-ssr
 *.local
 .env
 server/data/
+# Generated from Supabase by scripts/sync-content.mjs at build time.
+src/content/blog/_generated/
+src/content/news/_generated/
+src/data/_generated/
 *.tsbuildinfo
 about images/
 cars images/

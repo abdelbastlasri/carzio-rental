@@ -248,8 +248,78 @@ const carFeatures: Record<string, { gps: boolean; touchscreen: boolean }> = {
   'hyundai-tucson': { gps: true, touchscreen: true },
 };
 
-export const fleet: Car[] = fleetModels.map((car) => ({
+const homeFeatured = new Set([
+  'dacia-sandero-stepway',
+  'dacia-sandero-streetway',
+  'dacia-logan',
+  'dacia-duster-bva',
+  'dacia-duster-manual',
+  'dacia-jogger',
+]);
+
+const baseFleet: Car[] = fleetModels.map((car) => ({
   ...car,
   ...(carFeatures[car.id] || { gps: false, touchscreen: false }),
   insuranceBand: car.pricePerDay >= 40 ? 'high' : 'low',
+  visible: true,
+  showOnHome: homeFeatured.has(car.id),
 }));
+
+// The original repository cars, before any Supabase override. The admin uses
+// this list so a static car can be edited even when it has no database row yet.
+export const staticFleet: Car[] = baseFleet;
+
+type GeneratedCar = Partial<Car> & {
+  id: string;
+  deleted?: boolean;
+  visible?: boolean;
+  showOnHome?: boolean;
+};
+
+// Written by scripts/sync-content.mjs from the admin `cars` table. Missing at
+// build time means the static fleet above is used unchanged.
+const generatedModules = import.meta.glob('./_generated/cars.json', {
+  eager: true,
+  import: 'default',
+}) as Record<string, { cars?: GeneratedCar[] }>;
+const generatedCars = Object.values(generatedModules).flatMap((module) => module.cars || []);
+
+const fleetById = new Map(baseFleet.map((car) => [car.id, car]));
+
+for (const row of generatedCars) {
+  if (!row?.id) continue;
+  if (row.deleted) {
+    fleetById.delete(row.id);
+    continue;
+  }
+  const base = fleetById.get(row.id);
+  const price = Number(row.pricePerDay ?? base?.pricePerDay ?? 0);
+  const merged: Car = {
+    id: row.id,
+    name: row.name || base?.name || row.id,
+    type: row.type || base?.type || 'Economy',
+    pricePerDay: price,
+    image: row.image || base?.image || '',
+    seats: Number(row.seats ?? base?.seats ?? 5),
+    doors: Number(row.doors ?? base?.doors ?? 5),
+    suitcases: Number(row.suitcases ?? base?.suitcases ?? 3),
+    transmission: row.transmission || base?.transmission || 'Manual',
+    ac: row.ac ?? base?.ac ?? true,
+    gps: row.gps ?? base?.gps ?? false,
+    touchscreen: row.touchscreen ?? base?.touchscreen ?? false,
+    insuranceBand: row.insuranceBand || base?.insuranceBand || (price >= 40 ? 'high' : 'low'),
+    km: row.km || base?.km || 'Unlimited',
+    model: row.model ?? base?.model ?? '',
+    description: row.description ?? base?.description ?? '',
+    extras: Array.isArray(row.extras) ? row.extras : base?.extras || [],
+    visible: row.visible !== false,
+    showOnHome: row.showOnHome === true,
+  };
+  if (merged.visible === false) {
+    fleetById.delete(row.id);
+    continue;
+  }
+  fleetById.set(row.id, merged);
+}
+
+export const fleet: Car[] = [...fleetById.values()];
