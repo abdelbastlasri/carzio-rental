@@ -19,6 +19,33 @@ export const LANG_LABELS: Record<AdminLang, string> = {
   nl: 'Dutch',
 };
 
+const PUBLIC_SITE_ORIGIN = 'https://www.carzio.ma';
+
+/**
+ * Absolute public URL for a news/blog article.
+ *
+ * Admin links must not be relative: on admin.carzio.ma a relative link stays on
+ * the admin host, whose catch-all route sends unknown paths to /dashboard.
+ */
+export function publicArticleUrl(
+  kind: 'blog' | 'news',
+  lang: AdminLang,
+  slug: string,
+): string {
+  const path = `/${lang}/${kind}/${encodeURIComponent(slug)}`;
+  if (typeof window === 'undefined') return `${PUBLIC_SITE_ORIGIN}${path}`;
+
+  if (!import.meta.env.DEV) return `${PUBLIC_SITE_ORIGIN}${path}`;
+
+  const { hostname, protocol, port, origin } = window.location;
+  if (hostname.startsWith('admin.')) {
+    const publicHost = hostname.replace(/^admin\./, '') || 'localhost';
+    const publicPort = port ? `:${port}` : '';
+    return `${protocol}//${publicHost}${publicPort}${path}`;
+  }
+  return `${origin}${path}`;
+}
+
 export interface DeployResult {
   ok: boolean;
   configured: boolean;
